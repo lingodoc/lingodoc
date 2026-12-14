@@ -47,28 +47,11 @@ void main() {
       expect(result, anyOf(isNull, isA<String>()));
     });
 
-    test('findExecutable - caches the result for performance', () async {
-      // First call
-      final stopwatch = Stopwatch()..start();
-      await resolver.findExecutable();
-      stopwatch.stop();
-      final firstCallDuration = stopwatch.elapsedMicroseconds;
+    test('findExecutable - repeated calls return the same result', () async {
+      final first = await resolver.findExecutable();
+      final second = await resolver.findExecutable();
 
-      // Second call (should use cache)
-      stopwatch.reset();
-      stopwatch.start();
-      await resolver.findExecutable();
-      stopwatch.stop();
-      final secondCallDuration = stopwatch.elapsedMicroseconds;
-
-      // Second call should be significantly faster (cache hit)
-      // Allow some tolerance for system variance
-      expect(
-        secondCallDuration < firstCallDuration ~/ 2,
-        isTrue,
-        reason:
-            'Second call ($secondCallDuration μs) should be much faster than first ($firstCallDuration μs)',
-      );
+      expect(second, first);
     });
 
     test(

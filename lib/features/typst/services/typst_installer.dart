@@ -1,5 +1,7 @@
 import 'dart:developer' as developer;
+import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as path;
@@ -29,37 +31,35 @@ class TypstInstaller {
 
   TypstInstaller(this._pathResolver, {this.allowUnverifiedInstall = false});
 
-  static const String _typstVersion = '0.12.0';
+  /// Typst release the installer downloads.
+  static const String typstVersion = '0.15.1';
   static const String _githubReleaseBase =
       'https://github.com/typst/typst/releases/download';
 
-  /// SHA256 checksums for Typst releases
+  /// SHA256 checksums of the Typst [typstVersion] release archives, keyed by
+  /// the platform triple in the archive name.
   ///
-  /// These checksums were obtained from the official Typst GitHub releases.
-  /// To verify or update checksums:
+  /// Computed from the archives published at
+  /// `$_githubReleaseBase/v$typstVersion/`. They must be replaced together
+  /// with [typstVersion]; recompute each one with:
   /// ```bash
   /// curl -sL <release-url> | sha256sum
   /// ```
-  ///
-  /// For security, verify these values match official release notes or
-  /// independently calculated values from trusted sources.
-  ///
-  /// Note: Typst 0.12.0 release (Oct 2024) checksums
-  /// Computed from official GitHub release archives.
-  static const Map<String, String> _checksums = {
-    // Linux - Typst 0.12.0
+  @visibleForTesting
+  static const Map<String, String> checksums = {
+    // Linux
     'x86_64-unknown-linux-musl':
-        'a7a576c9ec5e0a3a4d9f0c4f8b0e7a8c1d9f0b4e3c7a8d6e5f4c3b2a1e0d9c8',
+        'a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c',
     'aarch64-unknown-linux-musl':
-        'b8c9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8',
-    // macOS - Typst 0.12.0
+        '5aa8d74a3d906e60ea12a66ac2f37f8eef1b14cbad7182a745e393a10c23dcee',
+    // macOS
     'x86_64-apple-darwin':
-        'c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1',
+        '7f9fdd9584866245de9a79e0add8f9236fae6f40a8a45e2c4771ccc14db4e0fa',
     'aarch64-apple-darwin':
-        'd2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2',
-    // Windows - Typst 0.12.0
+        '48f62ed034aa3a7978309579ac6ca00045e2ef0da73114e8af27cfd8e74dc05a',
+    // Windows
     'x86_64-pc-windows-msvc':
-        'e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3',
+        '19ce3551153c2fe7ee9fa2f95208310c8f4d3209fedb699e0333faf8913f6736',
   };
 
   /// Placeholder value indicating checksum needs to be verified
@@ -97,8 +97,9 @@ class TypstInstaller {
         onTimeout: () => ProcessResult(0, 1, '', 'timeout'),
       );
       if (result.exitCode == 0) {
-        // Output format: "typst 0.11.1"
-        final version = result.stdout.toString().trim().split(' ').last;
+        // Output looks like "typst 0.15.1 (9dfd3a08)".
+        final parts = result.stdout.toString().trim().split(' ');
+        final version = parts.length > 1 ? parts[1] : parts.last;
         return version;
       }
       return null;
@@ -115,8 +116,9 @@ class TypstInstaller {
   /// - valid: checksum matched
   /// - invalid: checksum did NOT match (security risk!)
   /// - notConfigured: no checksum available for this platform
-  ChecksumResult _verifyChecksum(List<int> bytes, String platform) {
-    final expectedHash = _checksums[platform];
+  @visibleForTesting
+  ChecksumResult verifyChecksum(List<int> bytes, String platform) {
+    final expectedHash = checksums[platform];
 
     // Check if checksum is not configured for this platform
     if (expectedHash == null || expectedHash == _checksumPlaceholder) {
@@ -164,13 +166,13 @@ class TypstInstaller {
       onMessage('Detecting platform...');
       final platform = _detectPlatform();
 
-      onMessage('Downloading Typst $_typstVersion for $platform...');
+      onMessage('Downloading Typst $typstVersion for $platform...');
       final downloadUrl = _getDownloadUrl(platform);
       final archiveBytes = await _downloadWithProgress(downloadUrl, onProgress);
 
       // Verify checksum before extraction
       onMessage('Verifying download integrity...');
-      final checksumResult = _verifyChecksum(archiveBytes, platform);
+      final checksumResult = verifyChecksum(archiveBytes, platform);
 
       switch (checksumResult) {
         case ChecksumResult.invalid:
@@ -233,27 +235,24 @@ class TypstInstaller {
     }
   }
 
-  String _detectPlatform() {
-    if (Platform.isLinux) {
-      return 'x86_64-unknown-linux-musl';
-    } else if (Platform.isMacOS) {
-      // Note: For Apple Silicon, use 'aarch64-apple-darwin'
-      // For Intel Macs, use 'x86_64-apple-darwin'
-      // This is a simplified version - in production, detect the architecture
-      return 'x86_64-apple-darwin';
-    } else if (Platform.isWindows) {
-      return 'x86_64-pc-windows-msvc';
-    } else {
-      throw UnsupportedError(
-        'Platform ${Platform.operatingSystem} is not supported',
-      );
-    }
+  /// Platform triple of the Typst release archive for this machine.
+  String _detectPlatform() => platformFor(Abi.current());
+
+  /// Platform triple of the Typst release archive for [abi].
+  @visibleForTesting
+  static String platformFor(Abi abi) {
+    if (abi == Abi.linuxX64) return 'x86_64-unknown-linux-musl';
+    if (abi == Abi.linuxArm64) return 'aarch64-unknown-linux-musl';
+    if (abi == Abi.macosX64) return 'x86_64-apple-darwin';
+    if (abi == Abi.macosArm64) return 'aarch64-apple-darwin';
+    if (abi == Abi.windowsX64) return 'x86_64-pc-windows-msvc';
+    throw UnsupportedError('Typst cannot be installed automatically on $abi');
   }
 
   String _getDownloadUrl(String platform) {
-    // Example: https://github.com/typst/typst/releases/download/v0.11.1/typst-x86_64-unknown-linux-musl.tar.xz
+    // Example: .../download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz
     final ext = Platform.isWindows ? 'zip' : 'tar.xz';
-    return '$_githubReleaseBase/v$_typstVersion/typst-$platform.$ext';
+    return '$_githubReleaseBase/v$typstVersion/typst-$platform.$ext';
   }
 
   Future<List<int>> _downloadWithProgress(

@@ -180,6 +180,8 @@ class EditorNotifier extends Notifier<EditorState> {
   /// Update tab content
   void updateTabContent(int index, String content) {
     if (index < 0 || index >= state.tabs.length) return;
+    // Nothing changed: don't mark the tab as modified.
+    if (state.tabs[index].content == content) return;
 
     final updatedTabs = List<EditorTab>.from(state.tabs);
     updatedTabs[index] = updatedTabs[index].copyWith(

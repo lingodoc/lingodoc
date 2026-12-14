@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_code_editor/flutter_code_editor.dart';
+import '../../../shared/providers/status_providers.dart';
 import 'package:flutter_highlight/themes/vs.dart'; // Light theme
 import 'package:flutter_highlight/themes/vs2015.dart'; // Dark theme
 import 'package:path/path.dart' as p;
@@ -14,7 +15,30 @@ import '../services/search_provider.dart';
 import '../models/suggestion.dart';
 import '../../preview/services/sync_controller.dart';
 import '../../project/services/project_state.dart';
+import '../../../shared/providers/app_commands.dart';
 import 'search_bar_widget.dart';
+
+/// [CodeController] that routes Ctrl+F to the app's find bar. Without this the
+/// package opens its own search popup, so the editor would have two different
+/// find UIs depending on where the shortcut was pressed.
+class _EditorCodeController extends CodeController {
+  _EditorCodeController({super.text, super.language, required this.onFind});
+
+  final VoidCallback onFind;
+
+  @override
+  KeyEventResult onKey(KeyEvent event) {
+    final keyboard = HardwareKeyboard.instance;
+    if (event.logicalKey == LogicalKeyboardKey.keyF &&
+        (keyboard.isControlPressed || keyboard.isMetaPressed) &&
+        !keyboard.isShiftPressed &&
+        !keyboard.isAltPressed) {
+      if (event is KeyDownEvent) onFind();
+      return KeyEventResult.handled;
+    }
+    return super.onKey(event);
+  }
+}
 
 /// Code editor with Typst syntax highlighting and autocomplete
 class HighlightedCodeEditor extends ConsumerStatefulWidget {
@@ -42,7 +66,22 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
   late CodeController _controller;
   late FocusNode _focusNode;
   late AutocompleteService _autocompleteService;
-  bool _isDirty = false;
+
+  /// Text as of the last change notification. The controller also notifies for
+  /// caret and selection moves; comparing against this tells real edits apart
+  /// so merely opening or clicking in a file does not mark it modified.
+  late String _lastText;
+
+  /// Whether this file's tab has unsaved changes. The tab is the single source
+  /// of truth, so the state survives switching tabs (which recreates this
+  /// widget).
+  bool get _isDirty {
+    for (final tab in ref.read(editorProvider).tabs) {
+      if (tab.filePath == widget.filePath) return tab.isDirty;
+    }
+    return false;
+  }
+
   bool _showAutocomplete = false;
   List<Suggestion> _suggestions = [];
   Timer? _autoSaveTimer; // Auto-save timer
@@ -58,6 +97,37 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
   /// very large chapters. Editing/saving/sync still work.
   static const int _largeFileThreshold = 256 * 1024; // 256 KB
   late final bool _isLargeFile;
+
+  /// Number of digits in the highest line number; the gutter is sized from it
+  /// so multi-digit numbers never wrap.
+  int _lineNumberDigits = 2;
+
+  static const double _codeFontSize = 14;
+  static const double _lineHeight = 21;
+  static const double _gutterMargin = 10;
+
+  /// Width of the fold-handle column and of the (unused) issue column in
+  /// flutter_code_editor's gutter. The package subtracts the issue column from
+  /// [GutterStyle.width] when errors are hidden, so it must be added back.
+  static const double _gutterFixedColumnWidth = 16;
+
+  int _digitsForLineCount(int lineCount) =>
+      lineCount.toString().length.clamp(2, 9);
+
+  /// Total gutter width that fits [_lineNumberDigits] digits on one row.
+  double _gutterWidth(TextStyle style) {
+    final painter = TextPainter(
+      text: TextSpan(text: '0' * _lineNumberDigits, style: style),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final numbersWidth = painter.width.ceilToDouble() + 4;
+    painter.dispose();
+    return numbersWidth +
+        _gutterMargin +
+        _gutterFixedColumnWidth + // fold handles
+        _gutterFixedColumnWidth; // hidden issue column, subtracted by package
+  }
 
   final ChapterSplitService _splitService = ChapterSplitService();
 
@@ -80,14 +150,21 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
 
     // Create controller. Syntax highlighting is disabled for very large files
     // to keep the editor responsive (see [_isLargeFile]).
-    _controller = CodeController(
+    _controller = _EditorCodeController(
       text: widget.initialContent,
       language: _isLargeFile ? null : typstMode,
+      onFind: _handleFind,
     );
+
+    _lastText = _controller.text;
+    _lineNumberDigits = _digitsForLineCount(_controller.code.lines.length);
 
     _focusNode = FocusNode();
     _scrollController = ScrollController();
     _controller.addListener(_onTextChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _publishCursor();
+    });
 
     // Listen for PDF→editor jump requests targeting this file.
     _sync.inverseTarget.addListener(_onInverseTarget);
@@ -113,7 +190,7 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
     // Update content if file path changed (new file opened)
     if (widget.filePath != oldWidget.filePath) {
       _controller.text = widget.initialContent;
-      _isDirty = false;
+      _lastText = _controller.text;
     }
   }
 
@@ -214,14 +291,39 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
     });
   }
 
+  /// Publishes the caret position for the status bar.
+  void _publishCursor() {
+    final filePath = widget.filePath;
+    if (filePath == null) return;
+    // Before the editor is first focused there is no caret yet: show 1:1.
+    final selection = _controller.selection;
+    final valid = selection.isValid;
+    ref
+        .read(editorCursorProvider.notifier)
+        .update(
+          EditorCursorInfo.fromText(
+            filePath: filePath,
+            text: _controller.text,
+            caretOffset: valid ? selection.extentOffset : 0,
+            selectedChars: valid ? selection.end - selection.start : 0,
+          ),
+        );
+  }
+
   void _onTextChanged() {
     // Defer all state changes to avoid calling them during build
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        if (!_isDirty) {
-          setState(() => _isDirty = true);
+        _publishCursor();
+        final text = _controller.text;
+        if (text != _lastText) {
+          _lastText = text;
+          final digits = _digitsForLineCount(_controller.code.lines.length);
+          if (digits != _lineNumberDigits) {
+            setState(() => _lineNumberDigits = digits);
+          }
+          widget.onChanged?.call(text);
         }
-        widget.onChanged?.call(_controller.text);
 
         // Debounce autocomplete updates (skipped for large files — scanning the
         // whole document per keystroke would freeze the UI).
@@ -321,6 +423,13 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
     final isDarkMode = theme.brightness == Brightness.dark;
     final searchState = ref.watch(searchProvider);
 
+    // Rebuild the toolbar when this file's unsaved state changes.
+    ref.watch(
+      editorProvider.select(
+        (s) => s.tabs.any((t) => t.filePath == widget.filePath && t.isDirty),
+      ),
+    );
+
     // Listen for insertion requests from the screen picker
     ref.listen<String?>(editorProvider.select((s) => s.pendingInsertion), (
       _,
@@ -334,6 +443,19 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
       }
     });
 
+    // Undo / Redo issued from the Edit menu.
+    ref.listen<AppCommandRequest?>(appCommandProvider, (_, next) {
+      if (next == null) return;
+      switch (next.command) {
+        case AppCommand.undo:
+          _controller.historyController.undo();
+        case AppCommand.redo:
+          _controller.historyController.redo();
+        case AppCommand.compile:
+          break;
+      }
+    });
+
     return Container(
       color: theme.colorScheme.surface,
       child: Column(
@@ -343,8 +465,10 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
           if (searchState.isVisible)
             SearchBarWidget(
               onQueryChanged: (_) => _performSearch(),
-              onNext: _navigateToNextMatch,
-              onPrevious: _navigateToPreviousMatch,
+              onNext: _goToCurrentMatch,
+              onPrevious: _goToCurrentMatch,
+              onReplace: _replaceCurrentMatch,
+              onReplaceAll: _replaceAllMatches,
             ),
           Expanded(
             child: Shortcuts(
@@ -357,6 +481,16 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
                   LogicalKeyboardKey.control,
                   LogicalKeyboardKey.keyF,
                 ): const _FindIntent(),
+                LogicalKeySet(
+                  LogicalKeyboardKey.control,
+                  LogicalKeyboardKey.keyY,
+                ): const RedoTextIntent(
+                  SelectionChangedCause.keyboard,
+                ),
+                const SingleActivator(LogicalKeyboardKey.f3):
+                    const _FindNextIntent(),
+                const SingleActivator(LogicalKeyboardKey.f3, shift: true):
+                    const _FindPreviousIntent(),
                 LogicalKeySet(
                   LogicalKeyboardKey.control,
                   LogicalKeyboardKey.keyJ,
@@ -375,6 +509,18 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
                   _FindIntent: CallbackAction<_FindIntent>(
                     onInvoke: (_) => _handleFind(),
                   ),
+                  _FindNextIntent: CallbackAction<_FindNextIntent>(
+                    onInvoke: (_) {
+                      _goToNextMatch();
+                      return null;
+                    },
+                  ),
+                  _FindPreviousIntent: CallbackAction<_FindPreviousIntent>(
+                    onInvoke: (_) {
+                      _goToPreviousMatch();
+                      return null;
+                    },
+                  ),
                   _SyncForwardIntent: CallbackAction<_SyncForwardIntent>(
                     onInvoke: (_) {
                       _syncToPdf(announce: true);
@@ -392,7 +538,6 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
               ),
             ),
           ),
-          _buildStatusBar(theme),
         ],
       ),
     );
@@ -670,6 +815,15 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
   }
 
   Widget _buildEditor(ThemeData theme, bool isDarkMode) {
+    // flutter_code_editor always draws line numbers at the code's font size,
+    // so the gutter is measured at that size and given the same line height;
+    // otherwise the numbers drift away from their lines.
+    final gutterTextStyle = TextStyle(
+      fontFamily: 'monospace',
+      fontSize: _codeFontSize,
+      height: _lineHeight / _codeFontSize,
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     return Scrollbar(
       controller: _scrollController,
       thumbVisibility: true,
@@ -686,17 +840,15 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
                 maxLines: null,
                 textStyle: const TextStyle(
                   fontFamily: 'monospace',
-                  fontSize: 14,
+                  fontSize: _codeFontSize,
+                  height: _lineHeight / _codeFontSize,
                 ),
                 gutterStyle: GutterStyle(
                   showLineNumbers: true,
-                  textStyle: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                    color: isDarkMode ? Colors.grey[400] : Colors.grey[600],
-                  ),
-                  margin: 10,
-                  width: 40,
+                  showErrors: false,
+                  textStyle: gutterTextStyle,
+                  margin: _gutterMargin,
+                  width: _gutterWidth(gutterTextStyle),
                 ),
               ),
             ),
@@ -708,38 +860,6 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
               ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildStatusBar(ThemeData theme) {
-    final text = _controller.text;
-    final lineCount = text.split('\n').length;
-    final charCount = text.length;
-
-    return Container(
-      height: 24,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
-        border: Border(top: BorderSide(color: theme.dividerColor)),
-      ),
-      child: Row(
-        children: [
-          Text('Lines: $lineCount', style: theme.textTheme.bodySmall),
-          const SizedBox(width: 16),
-          Text('Characters: $charCount', style: theme.textTheme.bodySmall),
-          const SizedBox(width: 16),
-          if (widget.filePath != null)
-            Expanded(
-              child: Text(
-                widget.filePath!,
-                style: theme.textTheme.bodySmall,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.right,
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -757,9 +877,6 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
 
     // Call the EditorService to save the file
     await ref.read(editorProvider.notifier).saveTab(tabIndex);
-
-    // Mark as not dirty after successful save
-    setState(() => _isDirty = false);
   }
 
   void _handleFind() {
@@ -767,11 +884,12 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
     final selection = _controller.selection;
     String? selectedText;
 
-    if (selection.start != selection.end) {
+    if (selection.isValid && selection.start != selection.end) {
       selectedText = _controller.text.substring(selection.start, selection.end);
     }
 
     // Show search bar with selected text (if any)
+    ref.read(replaceVisibleProvider.notifier).set(false);
     ref.read(searchProvider.notifier).show(initialQuery: selectedText);
 
     // Perform search if we have a query
@@ -780,19 +898,14 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
     }
   }
 
-  void _performSearch() {
+  /// Start offsets of every occurrence of the current search query.
+  List<int> _findMatches() {
     final searchState = ref.read(searchProvider);
     final query = searchState.searchQuery;
-
-    if (query.isEmpty) {
-      ref.read(searchProvider.notifier).setMatches(0, 0);
-      return;
-    }
+    final matches = <int>[];
+    if (query.isEmpty) return matches;
 
     final text = _controller.text;
-    final matches = <int>[];
-
-    // Simple case-sensitive/insensitive search
     final searchText = searchState.caseSensitive ? text : text.toLowerCase();
     final searchQuery = searchState.caseSensitive ? query : query.toLowerCase();
 
@@ -819,13 +932,14 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
 
       index = index + query.length;
     }
+    return matches;
+  }
 
-    // Update match count
-    ref
-        .read(searchProvider.notifier)
-        .setMatches(matches.isNotEmpty ? 0 : 0, matches.length);
-
-    // Navigate to first match if available
+  /// Re-run the search after the query or its options changed and select the
+  /// first match.
+  void _performSearch() {
+    final matches = _findMatches();
+    ref.read(searchProvider.notifier).setMatches(0, matches.length);
     if (matches.isNotEmpty) {
       _navigateToMatch(matches[0]);
     }
@@ -835,31 +949,136 @@ class _HighlightedCodeEditorState extends ConsumerState<HighlightedCodeEditor> {
     return RegExp(r'[a-zA-Z0-9_]').hasMatch(char);
   }
 
-  void _navigateToNextMatch() {
-    final searchState = ref.read(searchProvider);
-    if (searchState.totalMatches == 0) return;
-
-    _performSearch();
+  /// Select the match at the search state's current index (the search bar
+  /// advances the index before calling this for next / previous).
+  void _goToCurrentMatch() {
+    final matches = _findMatches();
+    if (matches.isEmpty) {
+      ref.read(searchProvider.notifier).setMatches(0, 0);
+      return;
+    }
+    final index = ref
+        .read(searchProvider)
+        .currentMatchIndex
+        .clamp(0, matches.length - 1);
+    ref.read(searchProvider.notifier).setMatches(index, matches.length);
+    _navigateToMatch(matches[index], focusEditor: true);
   }
 
-  void _navigateToPreviousMatch() {
-    final searchState = ref.read(searchProvider);
-    if (searchState.totalMatches == 0) return;
-
-    _performSearch();
+  void _goToNextMatch() {
+    ref.read(searchProvider.notifier).nextMatch();
+    _goToCurrentMatch();
   }
 
-  void _navigateToMatch(int position) {
+  void _goToPreviousMatch() {
+    ref.read(searchProvider.notifier).previousMatch();
+    _goToCurrentMatch();
+  }
+
+  /// Replace the currently selected match and move on to the next one.
+  void _replaceCurrentMatch(String replacement) {
+    if (widget.readOnly) return;
+    final matches = _findMatches();
+    if (matches.isEmpty) return;
+    final queryLength = ref.read(searchProvider).searchQuery.length;
+    final index = ref
+        .read(searchProvider)
+        .currentMatchIndex
+        .clamp(0, matches.length - 1);
+    final position = matches[index];
+
+    final updated = _controller.text.replaceRange(
+      position,
+      position + queryLength,
+      replacement,
+    );
+    _controller.value = _controller.value.copyWith(
+      text: updated,
+      selection: TextSelection.collapsed(offset: position + replacement.length),
+    );
+
+    // The match after the replaced one now sits at the same index. Skip any
+    // occurrence created inside the replacement text itself.
+    final remaining = _findMatches();
+    if (remaining.isEmpty) {
+      ref.read(searchProvider.notifier).setMatches(0, 0);
+      return;
+    }
+    var next = remaining.indexWhere((m) => m >= position + replacement.length);
+    if (next == -1) next = 0;
+    ref.read(searchProvider.notifier).setMatches(next, remaining.length);
+    _navigateToMatch(remaining[next], focusEditor: true);
+  }
+
+  /// Replace every match in the file.
+  void _replaceAllMatches(String replacement) {
+    if (widget.readOnly) return;
+    final matches = _findMatches();
+    if (matches.isEmpty) return;
+    final queryLength = ref.read(searchProvider).searchQuery.length;
+
+    final buffer = StringBuffer();
+    final text = _controller.text;
+    var last = 0;
+    for (final position in matches) {
+      buffer.write(text.substring(last, position));
+      buffer.write(replacement);
+      last = position + queryLength;
+    }
+    buffer.write(text.substring(last));
+    final updated = buffer.toString();
+
+    _controller.value = _controller.value.copyWith(
+      text: updated,
+      selection: TextSelection.collapsed(
+        offset: _controller.selection.baseOffset.clamp(0, updated.length),
+      ),
+    );
+    ref.read(searchProvider.notifier).setMatches(0, _findMatches().length);
+    _showSnack(
+      'Replaced ${matches.length} '
+      'occurrence${matches.length == 1 ? '' : 's'}',
+    );
+  }
+
+  /// Select the match at [position] and scroll it into view.
+  ///
+  /// The text field only paints its selection while focused, so explicit
+  /// navigation (next / previous / replace) passes [focusEditor] to make the
+  /// match visible. While the query is being typed focus stays in the search
+  /// field, otherwise the next keystroke would overwrite the match.
+  void _navigateToMatch(int position, {bool focusEditor = false}) {
     final query = ref.read(searchProvider).searchQuery;
 
-    // Set selection to the match
     _controller.selection = TextSelection(
       baseOffset: position,
       extentOffset: position + query.length,
     );
+    _scrollToOffset(position);
+    if (focusEditor) _focusNode.requestFocus();
+  }
 
-    // Request focus so selection is visible
-    _focusNode.requestFocus();
+  /// Scroll the editor so the line containing [offset] is visible.
+  void _scrollToOffset(int offset) {
+    if (!_scrollController.hasClients) return;
+    final text = _controller.text;
+    final totalLines = '\n'.allMatches(text).length + 1;
+    final line = '\n'
+        .allMatches(text.substring(0, offset.clamp(0, text.length)))
+        .length;
+    final position = _scrollController.position;
+    final contentHeight = position.maxScrollExtent + position.viewportDimension;
+    final lineTop = contentHeight * line / totalLines;
+    if (lineTop >= position.pixels + 24 &&
+        lineTop <= position.pixels + position.viewportDimension - 48) {
+      return; // already comfortably in view
+    }
+    _scrollController.jumpTo(
+      (lineTop - position.viewportDimension / 3).clamp(
+        0.0,
+        position.maxScrollExtent,
+      ),
+    );
   }
 
   double _calculateAutocompletePosition() {
@@ -952,6 +1171,14 @@ class _SaveIntent extends Intent {
 
 class _FindIntent extends Intent {
   const _FindIntent();
+}
+
+class _FindNextIntent extends Intent {
+  const _FindNextIntent();
+}
+
+class _FindPreviousIntent extends Intent {
+  const _FindPreviousIntent();
 }
 
 class _SyncForwardIntent extends Intent {

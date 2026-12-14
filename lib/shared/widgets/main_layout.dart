@@ -5,6 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:split_view/split_view.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
+import 'package:window_manager/window_manager.dart';
+import '../providers/app_commands.dart';
+import 'app_status_bar.dart';
+import '../../features/project/services/chapter_creation_service.dart';
 import '../../features/project/widgets/project_tree.dart';
 import '../../features/project/widgets/new_project_wizard.dart';
 import '../../features/project/services/project_state.dart';
@@ -76,6 +80,13 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
   late SplitViewController _splitController;
   bool _lastHidePreview = false;
 
+  /// Focus node above every panel. Window-level shortcuts only fire while
+  /// focus is somewhere below it, so it takes focus back whenever focus is
+  /// left on nothing (at startup, or after a menu or dialog closes).
+  final FocusNode _shortcutFocusNode = FocusNode(
+    debugLabel: 'MainLayout shortcuts',
+  );
+
   @override
   void initState() {
     super.initState();
@@ -90,6 +101,8 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
       ],
     );
 
+    FocusManager.instance.addListener(_reclaimFocus);
+
     // Restore last opened project (or fall back to sample project)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _autoRestoreProject();
@@ -98,8 +111,17 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeListener(_reclaimFocus);
+    _shortcutFocusNode.dispose();
     _splitController.dispose();
     super.dispose();
+  }
+
+  void _reclaimFocus() {
+    if (!mounted || _shortcutFocusNode.hasFocus) return;
+    // Leave focus alone while a menu or dialog is on top of this screen.
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _shortcutFocusNode.requestFocus();
   }
 
   /// Restore the last opened project on startup, falling back to the sample project.
@@ -217,37 +239,75 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
             },
           ),
         },
-        child: Scaffold(
-          appBar: _buildMenuBar(context),
-          body: SplitView(
-            key: ValueKey('split-view-${hidePreview ? "2-panel" : "3-panel"}'),
-            viewMode: SplitViewMode.Horizontal,
-            indicator: const SplitIndicator(
-              viewMode: SplitViewMode.Horizontal,
-              color: Colors.grey,
+        child: CallbackShortcuts(
+          bindings: _globalShortcuts(context),
+          child: Focus(
+            focusNode: _shortcutFocusNode,
+            autofocus: true,
+            child: Scaffold(
+              appBar: _buildMenuBar(context),
+              bottomNavigationBar: const AppStatusBar(),
+              body: SplitView(
+                key: ValueKey(
+                  'split-view-${hidePreview ? "2-panel" : "3-panel"}',
+                ),
+                viewMode: SplitViewMode.Horizontal,
+                gripSize: 5,
+                gripColor: Theme.of(context).colorScheme.outlineVariant,
+                gripColorActive: Theme.of(context).colorScheme.primary,
+                // The grip itself is the handle; no dotted indicator on top.
+                indicator: const SizedBox.shrink(),
+                activeIndicator: const SizedBox.shrink(),
+                controller: _splitController,
+                children: hidePreview
+                    ? [
+                        // 2-panel layout: Tree + Editor only
+                        _buildProjectPanel(),
+                        _buildEditorPanel(),
+                      ]
+                    : [
+                        // 3-panel layout: Tree + Editor + Preview
+                        _buildProjectPanel(),
+                        _buildEditorPanel(),
+                        _buildPreviewPanel(),
+                      ],
+              ),
             ),
-            activeIndicator: const SplitIndicator(
-              viewMode: SplitViewMode.Horizontal,
-              color: Colors.blueAccent,
-              isActive: true,
-            ),
-            controller: _splitController,
-            children: hidePreview
-                ? [
-                    // 2-panel layout: Tree + Editor only
-                    _buildProjectPanel(),
-                    _buildEditorPanel(),
-                  ]
-                : [
-                    // 3-panel layout: Tree + Editor + Preview
-                    _buildProjectPanel(),
-                    _buildEditorPanel(),
-                    _buildPreviewPanel(),
-                  ],
           ),
         ),
       ),
     );
+  }
+
+  /// Window-level keyboard shortcuts, matching the hints shown in the menus.
+  /// (Save and Insert Screen are bound through [Shortcuts]/[Actions] above;
+  /// Undo/Redo are handled by the focused text field.)
+  Map<ShortcutActivator, VoidCallback> _globalShortcuts(BuildContext context) {
+    return {
+      const SingleActivator(
+        LogicalKeyboardKey.keyN,
+        control: true,
+        shift: true,
+      ): _handleNewProject,
+      const SingleActivator(LogicalKeyboardKey.keyO, control: true):
+          _handleOpenProject,
+      const SingleActivator(LogicalKeyboardKey.keyN, control: true):
+          _handleNewChapter,
+      const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
+          _handleExit,
+      const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
+          _showFind(replace: false),
+      const SingleActivator(LogicalKeyboardKey.keyH, control: true): () =>
+          _showFind(replace: true),
+      const SingleActivator(LogicalKeyboardKey.comma, control: true): () =>
+          _showSettingsDialog(context),
+      const SingleActivator(LogicalKeyboardKey.f5): _handleCompile,
+      const SingleActivator(LogicalKeyboardKey.keyD, control: true): () =>
+          detachableWindowService.openDetachedWindow(
+            context: context,
+            ref: ref,
+          ),
+    };
   }
 
   /// Menu bar with File, Edit, View, Help menus
@@ -284,7 +344,7 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
                   label: 'New Chapter...',
                   icon: Icons.note_add,
                   shortcut: 'Ctrl+N',
-                  onTap: () {}, // TODO: Step 5
+                  onTap: _handleNewChapter,
                 ),
                 _MenuItem(
                   label: 'Save',
@@ -308,26 +368,26 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
                   label: 'Undo',
                   icon: Icons.undo,
                   shortcut: 'Ctrl+Z',
-                  onTap: () {}, // TODO: Step 6
+                  onTap: () => _sendEditorCommand(AppCommand.undo),
                 ),
                 _MenuItem(
                   label: 'Redo',
                   icon: Icons.redo,
                   shortcut: 'Ctrl+Y',
-                  onTap: () {}, // TODO: Step 6
+                  onTap: () => _sendEditorCommand(AppCommand.redo),
                 ),
                 const _MenuDivider(),
                 _MenuItem(
                   label: 'Find...',
                   icon: Icons.search,
                   shortcut: 'Ctrl+F',
-                  onTap: () => ref.read(searchProvider.notifier).toggle(),
+                  onTap: () => _showFind(replace: false),
                 ),
                 _MenuItem(
                   label: 'Replace...',
                   icon: Icons.find_replace,
                   shortcut: 'Ctrl+H',
-                  onTap: () {}, // TODO: Step 12
+                  onTap: () => _showFind(replace: true),
                 ),
                 const _MenuDivider(),
                 _MenuItem(
@@ -356,13 +416,7 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
                   label: 'Compile & Preview',
                   icon: Icons.play_arrow,
                   shortcut: 'F5',
-                  onTap: () {}, // TODO: Step 8
-                ),
-                _MenuItem(
-                  label: 'Refresh Preview',
-                  icon: Icons.refresh,
-                  shortcut: 'Ctrl+R',
-                  onTap: () {}, // TODO: Step 9
+                  onTap: _handleCompile,
                 ),
                 const _MenuDivider(),
                 _MenuItem(
@@ -382,7 +436,7 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
                 _MenuItem(
                   label: 'Documentation',
                   icon: Icons.help_outline,
-                  onTap: () {}, // TODO: External link
+                  onTap: _openDocumentation,
                 ),
                 _MenuItem(
                   label: 'About LingoDoc',
@@ -476,7 +530,7 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
               IconButton(
                 icon: const Icon(Icons.settings, size: 18),
                 tooltip: 'Editor Settings',
-                onPressed: () {}, // TODO: Step 15
+                onPressed: () => _showSettingsDialog(context, initialTab: 1),
               ),
             ],
           ),
@@ -505,11 +559,6 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
             title: 'Preview',
             icon: Icons.preview,
             actions: [
-              IconButton(
-                icon: const Icon(Icons.grid_view, size: 18),
-                tooltip: 'Language Grid',
-                onPressed: () {}, // TODO: Step 10
-              ),
               IconButton(
                 icon: const Icon(Icons.open_in_new, size: 18),
                 tooltip: 'Detach Window',
@@ -562,9 +611,149 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
     }
   }
 
-  void _handleExit() {
-    // TODO: Add unsaved changes check
-    Navigator.of(context).pop();
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// Ask for a title and create the next numbered chapter in the open project.
+  Future<void> _handleNewChapter() async {
+    final projectPath = ref.read(projectTreeProvider).projectPath;
+    if (projectPath == null) {
+      _showMessage('Open a project before adding a chapter.');
+      return;
+    }
+    final config = await ref.read(projectConfigProvider.future);
+    if (!mounted) return;
+    if (config == null || config.languages.isEmpty) {
+      _showMessage(
+        'This project has no languages in config.toml, so a multilingual '
+        'chapter cannot be created.',
+      );
+      return;
+    }
+
+    final title = await showDialog<String>(
+      context: context,
+      builder: (context) => const _NewChapterDialog(),
+    );
+    if (title == null || !mounted) return;
+
+    try {
+      final result = await ChapterCreationService().createChapter(
+        projectPath: projectPath,
+        title: title,
+        languages: config.languages,
+      );
+      await ref.read(projectTreeProvider.notifier).refresh();
+      ref.read(projectTreeProvider.notifier).selectFile(result.filePath);
+      await ref.read(editorProvider.notifier).openFile(result.filePath);
+      _showMessage(
+        result.includeAdded
+            ? 'Created ${p.basename(result.filePath)} and added it to main.typ'
+            : 'Created ${p.basename(result.filePath)}. main.typ was not '
+                  'found — add the #include yourself.',
+      );
+    } catch (e) {
+      _showMessage('Could not create chapter: $e');
+    }
+  }
+
+  /// Undo / redo in the active editor tab.
+  void _sendEditorCommand(AppCommand command) {
+    if (ref.read(editorProvider).activeTab == null) {
+      _showMessage('Open a file first.');
+      return;
+    }
+    ref.read(appCommandProvider.notifier).send(command);
+  }
+
+  /// Show the find bar (optionally with the replace row) in the active editor.
+  void _showFind({required bool replace}) {
+    if (ref.read(editorProvider).activeTab == null) {
+      _showMessage('Open a file first.');
+      return;
+    }
+    ref.read(replaceVisibleProvider.notifier).set(replace);
+    ref.read(searchProvider.notifier).show();
+  }
+
+  /// Compile the preview for the selected language.
+  void _handleCompile() {
+    if (ref.read(detachableWindowProvider).isDetached) {
+      _showMessage(
+        'The preview is in its own window — use Compile there, or close '
+        'that window to bring the preview back.',
+      );
+      return;
+    }
+    if (!ref.read(previewEnabledProvider)) {
+      // Showing the panel compiles as part of its first load.
+      ref.read(previewEnabledProvider.notifier).set(true);
+      return;
+    }
+    ref.read(appCommandProvider.notifier).send(AppCommand.compile);
+  }
+
+  Future<void> _openDocumentation() async {
+    const url = 'https://github.com/lingodoc/lingodoc#readme';
+    try {
+      if (Platform.isWindows) {
+        await Process.start('cmd', ['/c', 'start', '', url]);
+      } else if (Platform.isMacOS) {
+        await Process.start('open', [url]);
+      } else {
+        await Process.start('xdg-open', [url]);
+      }
+    } catch (e) {
+      _showMessage('Documentation: $url');
+    }
+  }
+
+  /// Quit, offering to save modified files first.
+  Future<void> _handleExit() async {
+    final dirtyCount = ref
+        .read(editorProvider)
+        .tabs
+        .where((tab) => tab.isDirty)
+        .length;
+
+    if (dirtyCount > 0) {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Unsaved Changes'),
+          content: Text(
+            dirtyCount == 1
+                ? '1 file has unsaved changes.'
+                : '$dirtyCount files have unsaved changes.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop('discard'),
+              child: const Text('Exit Without Saving'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop('save'),
+              child: const Text('Save All and Exit'),
+            ),
+          ],
+        ),
+      );
+      if (choice == null) return;
+      if (choice == 'save') {
+        await ref.read(editorProvider.notifier).saveAll();
+      }
+    }
+
+    await detachableWindowService.closeDetachedWindow();
+    await windowManager.destroy();
   }
 
   void _showAboutDialog(BuildContext context) {
@@ -582,14 +771,73 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
     );
   }
 
-  void _showSettingsDialog(BuildContext context) {
-    showDialog(context: context, builder: (context) => const SettingsDialog());
+  void _showSettingsDialog(BuildContext context, {int initialTab = 0}) {
+    showDialog(
+      context: context,
+      builder: (context) => SettingsDialog(initialTab: initialTab),
+    );
   }
 
   void _showScreenPicker(BuildContext context) {
     showDialog(
       context: context,
       builder: (context) => const ScreenPickerDialog(),
+    );
+  }
+}
+
+/// Asks for the title of a new chapter; pops with the trimmed title.
+class _NewChapterDialog extends StatefulWidget {
+  const _NewChapterDialog();
+
+  @override
+  State<_NewChapterDialog> createState() => _NewChapterDialogState();
+}
+
+class _NewChapterDialogState extends State<_NewChapterDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final title = _controller.text.trim();
+    if (title.isNotEmpty) Navigator.of(context).pop(title);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('New Chapter'),
+      content: SizedBox(
+        width: 360,
+        child: TextField(
+          controller: _controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Chapter title',
+            helperText:
+                'Creates the next numbered file in chapters/ and adds it '
+                'to main.typ',
+            helperMaxLines: 2,
+          ),
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _submit(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _controller.text.trim().isEmpty ? null : _submit,
+          child: const Text('Create'),
+        ),
+      ],
     );
   }
 }
@@ -714,9 +962,9 @@ class _MenuItem extends StatelessWidget {
             if (shortcut != null)
               Text(
                 shortcut!,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: Colors.grey),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
           ],
         ),

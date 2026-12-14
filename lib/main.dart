@@ -32,7 +32,7 @@ void main(List<String> args) async {
 
   const WindowOptions windowOptions = WindowOptions(
     size: Size(1400, 900),
-    minimumSize: Size(1200, 700),
+    minimumSize: Size(960, 600),
     center: true,
     backgroundColor: Colors.transparent,
     skipTaskbar: false,

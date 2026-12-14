@@ -1,3 +1,4 @@
+import '../../../core/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
@@ -563,7 +564,7 @@ class _NewProjectWizardState extends State<NewProjectWizard> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Project "$_projectName" created successfully!'),
-          backgroundColor: Colors.green,
+          backgroundColor: AppTheme.successContainer,
         ),
       );
     } catch (e) {

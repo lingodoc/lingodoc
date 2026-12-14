@@ -176,7 +176,7 @@ class ProjectScaffoldingService {
     buffer.writeln();
     buffer.writeln('// Text settings');
     buffer.writeln('#set text(');
-    buffer.writeln('  font: "Linux Libertine",');
+    buffer.writeln('  font: "Libertinus Serif",');
     buffer.writeln('  size: 11pt,');
     buffer.writeln('  lang: current-lang,');
     buffer.writeln(')');
@@ -198,7 +198,7 @@ class ProjectScaffoldingService {
     buffer.writeln('// Table of contents');
     buffer.writeln('#outline(');
     buffer.writeln('  title: [Table of Contents],');
-    buffer.writeln('  indent: true,');
+    buffer.writeln('  indent: auto,');
     buffer.writeln(')');
     buffer.writeln();
     buffer.writeln('#pagebreak()');

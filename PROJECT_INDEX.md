@@ -64,6 +64,7 @@ lingodoc-flutter/
 │   │   │   │   ├── project_config.dart     # Freezed: languages, languageOrder, editorSettings, projectSettings
 │   │   │   │   └── project_settings.dart   # Freezed: defaultLanguage, outputDirectory, autoCompile, debounceMs
 │   │   │   ├── services/
+│   │   │   │   ├── chapter_creation_service.dart # File > New Chapter: next numbered chapter + #include in main.typ
 │   │   │   │   ├── config_provider.dart    # projectConfigProvider (reads config.toml)
 │   │   │   │   ├── config_service.dart     # TOML parser -> ProjectConfig
 │   │   │   │   ├── file_system_service.dart # File tree traversal, file CRUD

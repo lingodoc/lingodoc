@@ -1,3 +1,4 @@
+import '../../../core/theme/app_theme.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -101,7 +102,7 @@ class DetachableWindowService {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text('No project loaded'),
-              backgroundColor: Colors.orange,
+              backgroundColor: AppTheme.warningContainer,
             ),
           );
         }
@@ -140,7 +141,7 @@ class DetachableWindowService {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Failed to detach preview: $e'),
-            backgroundColor: Colors.red,
+            backgroundColor: AppTheme.errorContainer,
           ),
         );
       }

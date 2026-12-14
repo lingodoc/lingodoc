@@ -104,3 +104,16 @@ class SearchNotifier extends Notifier<SearchState> {
 final searchProvider = NotifierProvider<SearchNotifier, SearchState>(
   SearchNotifier.new,
 );
+
+/// Whether the replace row is shown below the find field.
+class ReplaceVisibleNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool value) => state = value;
+  void toggle() => state = !state;
+}
+
+final replaceVisibleProvider = NotifierProvider<ReplaceVisibleNotifier, bool>(
+  ReplaceVisibleNotifier.new,
+);

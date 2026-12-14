@@ -11,7 +11,11 @@ import '../services/settings_service.dart';
 /// - Preview: Auto-refresh settings, PDF page retention
 /// - Advanced: Reset to defaults
 class SettingsDialog extends ConsumerStatefulWidget {
-  const SettingsDialog({super.key});
+  /// Index of the tab shown first: 0 Appearance, 1 Editor, 2 Preview,
+  /// 3 Advanced.
+  final int initialTab;
+
+  const SettingsDialog({super.key, this.initialTab = 0});
 
   @override
   ConsumerState<SettingsDialog> createState() => _SettingsDialogState();
@@ -26,7 +30,11 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(
+      length: 4,
+      vsync: this,
+      initialIndex: widget.initialTab.clamp(0, 3),
+    );
 
     // Initialize with current preferences or defaults
     final prefsAsync = ref.read(userPreferencesProvider);

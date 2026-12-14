@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../services/typst_installer.dart';
 import '../services/typst_startup_check.dart';
 
 /// Dialog for installing Typst compiler
@@ -44,7 +45,9 @@ class _TypstInstallDialogState extends ConsumerState<TypstInstallDialog> {
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
               ),
               const SizedBox(height: 8),
-              _buildBulletPoint('Download Typst 0.11.1 from GitHub'),
+              _buildBulletPoint(
+                'Download Typst ${TypstInstaller.typstVersion} from GitHub',
+              ),
               _buildBulletPoint('Install to ~/.local/bin (Linux/macOS)'),
               _buildBulletPoint('Make the binary executable'),
               const SizedBox(height: 16),

@@ -141,6 +141,16 @@ void main() {
       expect(state().tabs.first.content, 'modified');
       expect(state().tabs.first.isDirty, isTrue);
     });
+
+    test('identical content does not mark the tab dirty', () async {
+      final file = File('${tempDir.path}/same.typ');
+      await file.writeAsString('original');
+      await notifier().openFile(file.path);
+
+      notifier().updateTabContent(0, 'original');
+
+      expect(state().tabs.first.isDirty, isFalse);
+    });
   });
 
   group('EditorNotifier - requestInsertion / clearInsertion', () {

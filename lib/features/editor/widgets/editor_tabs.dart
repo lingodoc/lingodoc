@@ -39,20 +39,29 @@ class EditorTabs extends ConsumerWidget {
   }
 
   Widget _buildEmptyState(BuildContext context) {
-    return const Center(
+    return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.description, size: 64, color: Colors.grey),
+          Icon(
+            Icons.description,
+            size: 64,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
           SizedBox(height: 16),
           Text(
             'No file open',
-            style: TextStyle(color: Colors.grey, fontSize: 18),
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              fontSize: 18,
+            ),
           ),
           SizedBox(height: 8),
           Text(
             'Open a .typ file from the project tree',
-            style: TextStyle(color: Colors.grey),
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
         ],
       ),
@@ -218,7 +227,7 @@ class _TabItemState extends State<_TabItem> {
                 size: 16,
                 color: widget.isActive
                     ? Theme.of(context).colorScheme.primary
-                    : Colors.grey,
+                    : Theme.of(context).colorScheme.onSurfaceVariant,
               ),
               const SizedBox(width: 8),
               // File name
@@ -229,7 +238,7 @@ class _TabItemState extends State<_TabItem> {
                     fontWeight: widget.isActive ? FontWeight.w600 : null,
                     color: widget.isActive
                         ? Theme.of(context).colorScheme.onSurface
-                        : Colors.grey[700],
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),

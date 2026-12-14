@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:crypto/crypto.dart';
+import 'package:lingodoc/features/typst/services/typst_installer.dart';
+import 'package:lingodoc/features/typst/services/typst_path_resolver.dart';
 
 void main() {
   group('Checksum Verification Logic', () {
@@ -80,8 +83,7 @@ void main() {
       expect(isValid, isFalse);
     });
 
-    test('Platform checksum map - all platforms covered', () {
-      // Verify that all supported platforms have checksum entries
+    test('every supported platform has a well-formed SHA256', () {
       const supportedPlatforms = [
         'x86_64-unknown-linux-musl',
         'aarch64-unknown-linux-musl',
@@ -89,22 +91,71 @@ void main() {
         'aarch64-apple-darwin',
         'x86_64-pc-windows-msvc',
       ];
+      final sha256Hex = RegExp(r'^[0-9a-f]{64}$');
 
-      // Simulate the checksums map structure
-      const checksums = {
-        'x86_64-unknown-linux-musl': 'VERIFY_CHECKSUM_FROM_OFFICIAL_RELEASE',
-        'aarch64-unknown-linux-musl': 'VERIFY_CHECKSUM_FROM_OFFICIAL_RELEASE',
-        'x86_64-apple-darwin': 'VERIFY_CHECKSUM_FROM_OFFICIAL_RELEASE',
-        'aarch64-apple-darwin': 'VERIFY_CHECKSUM_FROM_OFFICIAL_RELEASE',
-        'x86_64-pc-windows-msvc': 'VERIFY_CHECKSUM_FROM_OFFICIAL_RELEASE',
-      };
-
-      // Verify all platforms are present
-      for (final platform in supportedPlatforms) {
+      expect(
+        TypstInstaller.checksums.keys,
+        unorderedEquals(supportedPlatforms),
+      );
+      TypstInstaller.checksums.forEach((platform, hash) {
         expect(
-          checksums.containsKey(platform),
+          sha256Hex.hasMatch(hash),
           isTrue,
-          reason: 'Platform $platform should have a checksum entry',
+          reason: '$platform checksum is not 64 lowercase hex characters',
+        );
+      });
+      expect(
+        TypstInstaller.checksums.values.toSet().length,
+        supportedPlatforms.length,
+        reason: 'each platform archive has its own checksum',
+      );
+    });
+
+    test('verifyChecksum rejects bytes that do not match', () {
+      final installer = TypstInstaller(TypstPathResolver());
+
+      expect(
+        installer.verifyChecksum([1, 2, 3], 'x86_64-unknown-linux-musl'),
+        ChecksumResult.invalid,
+      );
+      expect(
+        installer.verifyChecksum([1, 2, 3], 'riscv64-unknown-linux-musl'),
+        ChecksumResult.notConfigured,
+      );
+    });
+
+    test('platformFor maps each ABI to its release archive', () {
+      expect(
+        TypstInstaller.platformFor(Abi.linuxX64),
+        'x86_64-unknown-linux-musl',
+      );
+      expect(
+        TypstInstaller.platformFor(Abi.linuxArm64),
+        'aarch64-unknown-linux-musl',
+      );
+      expect(TypstInstaller.platformFor(Abi.macosX64), 'x86_64-apple-darwin');
+      expect(
+        TypstInstaller.platformFor(Abi.macosArm64),
+        'aarch64-apple-darwin',
+      );
+      expect(
+        TypstInstaller.platformFor(Abi.windowsX64),
+        'x86_64-pc-windows-msvc',
+      );
+      expect(
+        () => TypstInstaller.platformFor(Abi.windowsArm64),
+        throwsUnsupportedError,
+      );
+      for (final abi in [
+        Abi.linuxX64,
+        Abi.linuxArm64,
+        Abi.macosX64,
+        Abi.macosArm64,
+        Abi.windowsX64,
+      ]) {
+        expect(
+          TypstInstaller.checksums,
+          contains(TypstInstaller.platformFor(abi)),
         );
       }
     });

@@ -1,3 +1,4 @@
+import '../../../core/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/detachable_window_state.dart';
@@ -194,7 +195,7 @@ class _DetachedPreviewWindowState extends ConsumerState<DetachedPreviewWindow> {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
                     content: Text('Failed to load PDF'),
-                    backgroundColor: Colors.red,
+                    backgroundColor: AppTheme.errorContainer,
                   ),
                 );
               }
@@ -352,7 +353,7 @@ class _DetachedPreviewWindowState extends ConsumerState<DetachedPreviewWindow> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('No project loaded'),
-            backgroundColor: Colors.orange,
+            backgroundColor: AppTheme.warningContainer,
           ),
         );
       }
@@ -374,7 +375,7 @@ class _DetachedPreviewWindowState extends ConsumerState<DetachedPreviewWindow> {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text('Compiled successfully for $languageCode'),
-                backgroundColor: Colors.green,
+                backgroundColor: AppTheme.successContainer,
               ),
             );
           }
@@ -386,7 +387,7 @@ class _DetachedPreviewWindowState extends ConsumerState<DetachedPreviewWindow> {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text('Compilation failed: $message'),
-                backgroundColor: Colors.red,
+                backgroundColor: AppTheme.errorContainer,
                 duration: const Duration(seconds: 5),
               ),
             );
@@ -398,7 +399,10 @@ class _DetachedPreviewWindowState extends ConsumerState<DetachedPreviewWindow> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('Error: $e'),
+            backgroundColor: AppTheme.errorContainer,
+          ),
         );
       }
     }

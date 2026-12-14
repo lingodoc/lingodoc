@@ -1,3 +1,4 @@
+import '../../../core/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'pdf_viewer.dart';
@@ -231,7 +232,7 @@ class _LanguageGridState extends ConsumerState<LanguageGrid> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text('Failed to load PDF for ${lang.name}'),
-                          backgroundColor: Colors.red,
+                          backgroundColor: AppTheme.errorContainer,
                         ),
                       );
                     }
@@ -283,7 +284,7 @@ class _LanguageGridState extends ConsumerState<LanguageGrid> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('No project loaded'),
-            backgroundColor: Colors.orange,
+            backgroundColor: AppTheme.warningContainer,
           ),
         );
       }
@@ -300,7 +301,7 @@ class _LanguageGridState extends ConsumerState<LanguageGrid> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('No languages selected'),
-            backgroundColor: Colors.orange,
+            backgroundColor: AppTheme.warningContainer,
           ),
         );
       }
@@ -332,7 +333,7 @@ class _LanguageGridState extends ConsumerState<LanguageGrid> {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text('Failed to compile $languageCode: $message'),
-                  backgroundColor: Colors.red,
+                  backgroundColor: AppTheme.errorContainer,
                   duration: const Duration(seconds: 3),
                 ),
               );
@@ -348,7 +349,7 @@ class _LanguageGridState extends ConsumerState<LanguageGrid> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Compiled ${selectedLangs.length} language(s)'),
-            backgroundColor: Colors.green,
+            backgroundColor: AppTheme.successContainer,
           ),
         );
       }
@@ -357,7 +358,7 @@ class _LanguageGridState extends ConsumerState<LanguageGrid> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Compilation error: $e'),
-            backgroundColor: Colors.red,
+            backgroundColor: AppTheme.errorContainer,
           ),
         );
       }

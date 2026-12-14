@@ -1,3 +1,4 @@
+import '../../../core/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'pdf_viewer.dart';
@@ -10,6 +11,8 @@ import '../../project/services/project_state.dart';
 import '../../project/services/config_provider.dart';
 import '../../project/models/project_config.dart';
 import '../../typst/models/compilation_result.dart';
+import '../../../shared/providers/app_commands.dart';
+import '../../../shared/providers/status_providers.dart';
 
 /// Provider for project configuration based on current project path
 final projectConfigProvider = FutureProvider<ProjectConfig?>((ref) async {
@@ -116,6 +119,7 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
         });
         ref.read(autoRefreshProvider.notifier).updateLastRefresh();
         _lastNotifiedCompileError = null; // allow re-notifying on next failure
+        ref.read(compileStatusProvider.notifier).succeeded(languageCode);
         if (languageCode != null) _refreshSyncAnchors(languageCode);
       },
       error: (message, languageCode, stderr, exitCode) {
@@ -123,6 +127,7 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
         // Surface the failure to the user once per distinct error (auto-refresh
         // retries every 10s, so we must not spam the same message).
         final summary = _compileErrorSummary(stderr, message);
+        ref.read(compileStatusProvider.notifier).failed(languageCode, summary);
         if (summary != _lastNotifiedCompileError) {
           _lastNotifiedCompileError = summary;
           _notifyCompileFailed(summary);
@@ -139,7 +144,7 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
       ..showSnackBar(
         SnackBar(
           content: Text('Compilation failed — $summary'),
-          backgroundColor: Colors.red.shade700,
+          backgroundColor: AppTheme.errorContainer,
           duration: const Duration(seconds: 6),
         ),
       );
@@ -191,12 +196,26 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
                 'No config.toml found in "$projectPath". '
                 'LingoDoc cannot compile without a project configuration.',
               ),
-              backgroundColor: Colors.orange.shade700,
+              backgroundColor: AppTheme.warningContainer,
               duration: const Duration(seconds: 6),
             ),
           );
         }
       });
+    });
+
+    // "Compile Preview" from the View menu / F5.
+    ref.listen<AppCommandRequest?>(appCommandProvider, (_, next) {
+      if (next?.command != AppCommand.compile || _isCompiling) return;
+      if (_selectedLanguage == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Nothing to compile — open a LingoDoc project.'),
+          ),
+        );
+        return;
+      }
+      _compileForLanguage(_selectedLanguage);
     });
 
     return projectConfigAsync.when(
@@ -296,159 +315,196 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
               color: theme.colorScheme.surfaceContainerHighest,
               border: Border(bottom: BorderSide(color: theme.dividerColor)),
             ),
-            child: Row(
-              children: [
-                Text(
-                  'Language:',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                // Language dropdown
-                Expanded(
-                  child: DropdownButton<String>(
-                    isExpanded: true,
-                    value: _selectedLanguage,
-                    items: languages.map<DropdownMenuItem<String>>((lang) {
-                      return DropdownMenuItem<String>(
-                        value: lang.code,
-                        child: Text('${lang.name} (${lang.code})'),
-                      );
-                    }).toList(),
-                    onChanged: (value) {
-                      if (value != null) {
-                        setState(() {
-                          _selectedLanguage = value;
-                        });
-                        _compileForLanguage(value);
-                        _configureAutoRefresh(config);
-                      }
-                    },
-                  ),
-                ),
-
-                // Auto-refresh toggle with status
-                Consumer(
-                  builder: (context, ref, child) {
-                    final autoRefreshState = ref.watch(autoRefreshProvider);
-                    return Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: Icon(
-                            autoRefreshState.isEnabled
-                                ? Icons.autorenew
-                                : Icons.autorenew_outlined,
-                            color: autoRefreshState.isEnabled
-                                ? theme.colorScheme.primary
-                                : null,
-                          ),
-                          onPressed: () {
-                            final service = ref.read(
-                              autoRefreshServiceProvider,
-                            );
-                            if (autoRefreshState.isEnabled) {
-                              // Disable auto-refresh
-                              ref.read(autoRefreshProvider.notifier).disable();
-                              service.stop();
-                            } else {
-                              // Enable auto-refresh
-                              ref.read(autoRefreshProvider.notifier).enable();
-                              _configureAutoRefresh(config);
-                              service.start();
-                            }
-                          },
-                          tooltip: autoRefreshState.isEnabled
-                              ? 'Auto-refresh enabled (every 10s)'
-                              : 'Auto-refresh disabled',
-                        ),
-                        // Show status indicator when auto-refresh is active
-                        if (autoRefreshState.isEnabled &&
-                            autoRefreshState.isRefreshing)
-                          const SizedBox(
-                            width: 12,
-                            height: 12,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        // Show error indicator if there's an error
-                        if (autoRefreshState.errorMessage != null)
-                          Tooltip(
-                            message: autoRefreshState.errorMessage!,
-                            child: Icon(
-                              Icons.error_outline,
-                              size: 16,
-                              color: theme.colorScheme.error,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // Below this width the full toolbar would squeeze the
+                // language name out.
+                final compact = constraints.maxWidth < 470;
+                final compileIcon = _isCompiling
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.play_arrow, size: 18);
+                return Row(
+                  children: [
+                    Tooltip(
+                      message: 'Preview language',
+                      child: Icon(
+                        Icons.translate,
+                        size: 18,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    // Language dropdown
+                    Expanded(
+                      child: DropdownButton<String>(
+                        isExpanded: true,
+                        isDense: true,
+                        underline: const SizedBox.shrink(),
+                        value: _selectedLanguage,
+                        items: languages.map<DropdownMenuItem<String>>((lang) {
+                          return DropdownMenuItem<String>(
+                            value: lang.code,
+                            child: Text(
+                              '${lang.name} (${lang.code})',
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                          ),
-                      ],
-                    );
-                  },
-                ),
+                          );
+                        }).toList(),
+                        onChanged: (value) {
+                          if (value != null) {
+                            setState(() {
+                              _selectedLanguage = value;
+                            });
+                            _compileForLanguage(value);
+                            _configureAutoRefresh(config);
+                          }
+                        },
+                      ),
+                    ),
 
-                const SizedBox(width: 8),
+                    // Auto-refresh toggle with status
+                    Consumer(
+                      builder: (context, ref, child) {
+                        final autoRefreshState = ref.watch(autoRefreshProvider);
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: Icon(
+                                autoRefreshState.isEnabled
+                                    ? Icons.autorenew
+                                    : Icons.autorenew_outlined,
+                                color: autoRefreshState.isEnabled
+                                    ? theme.colorScheme.primary
+                                    : null,
+                              ),
+                              onPressed: () {
+                                final service = ref.read(
+                                  autoRefreshServiceProvider,
+                                );
+                                if (autoRefreshState.isEnabled) {
+                                  // Disable auto-refresh
+                                  ref
+                                      .read(autoRefreshProvider.notifier)
+                                      .disable();
+                                  service.stop();
+                                } else {
+                                  // Enable auto-refresh
+                                  ref
+                                      .read(autoRefreshProvider.notifier)
+                                      .enable();
+                                  _configureAutoRefresh(config);
+                                  service.start();
+                                }
+                              },
+                              tooltip: autoRefreshState.isEnabled
+                                  ? 'Auto-refresh enabled (every 10s)'
+                                  : 'Auto-refresh disabled',
+                            ),
+                            // Show status indicator when auto-refresh is active
+                            if (autoRefreshState.isEnabled &&
+                                autoRefreshState.isRefreshing)
+                              const SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            // Show error indicator if there's an error
+                            if (autoRefreshState.errorMessage != null)
+                              Tooltip(
+                                message: autoRefreshState.errorMessage!,
+                                child: Icon(
+                                  Icons.error_outline,
+                                  size: 16,
+                                  color: theme.colorScheme.error,
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
 
-                // Continuous editor→PDF sync toggle
-                ValueListenableBuilder<bool>(
-                  valueListenable: ref
-                      .read(syncControllerProvider)
-                      .continuousEnabled,
-                  builder: (context, enabled, _) {
-                    return IconButton(
-                      icon: Icon(enabled ? Icons.link : Icons.link_off),
-                      color: enabled ? theme.colorScheme.primary : null,
-                      onPressed: () =>
-                          ref.read(syncControllerProvider).toggleContinuous(),
-                      tooltip: enabled
-                          ? 'PDF follows editor caret (Ctrl+Alt+J) — on'
-                          : 'PDF follows editor caret (Ctrl+Alt+J) — off',
-                    );
-                  },
-                ),
+                    const SizedBox(width: 8),
 
-                const SizedBox(width: 8),
+                    // Continuous editor→PDF sync toggle
+                    ValueListenableBuilder<bool>(
+                      valueListenable: ref
+                          .read(syncControllerProvider)
+                          .continuousEnabled,
+                      builder: (context, enabled, _) {
+                        return IconButton(
+                          icon: Icon(enabled ? Icons.link : Icons.link_off),
+                          color: enabled ? theme.colorScheme.primary : null,
+                          onPressed: () => ref
+                              .read(syncControllerProvider)
+                              .toggleContinuous(),
+                          tooltip: enabled
+                              ? 'PDF follows editor caret (Ctrl+Alt+J) — on'
+                              : 'PDF follows editor caret (Ctrl+Alt+J) — off',
+                        );
+                      },
+                    ),
 
-                // Grid mode toggle
-                IconButton(
-                  icon: Icon(_isGridMode ? Icons.view_agenda : Icons.grid_view),
-                  onPressed: () {
-                    setState(() {
-                      _isGridMode = !_isGridMode;
-                    });
-                  },
-                  tooltip: _isGridMode
-                      ? 'Single language view'
-                      : 'Multi-language grid view',
-                ),
+                    const SizedBox(width: 8),
 
-                const SizedBox(width: 8),
+                    // Grid mode toggle
+                    IconButton(
+                      icon: Icon(
+                        _isGridMode ? Icons.view_agenda : Icons.grid_view,
+                      ),
+                      onPressed: () {
+                        setState(() {
+                          _isGridMode = !_isGridMode;
+                        });
+                      },
+                      tooltip: _isGridMode
+                          ? 'Single language view'
+                          : 'Multi-language grid view',
+                    ),
 
-                // Detach window button
-                IconButton(
-                  icon: const Icon(Icons.open_in_new),
-                  onPressed: () {
-                    _detachPreview();
-                  },
-                  tooltip: 'Open preview in new window',
-                ),
+                    const SizedBox(width: 8),
 
-                const SizedBox(width: 8),
+                    // Detach window button (the panel header has one too, so
+                    // it is dropped first when space is tight).
+                    if (!compact)
+                      IconButton(
+                        icon: const Icon(Icons.open_in_new),
+                        onPressed: () {
+                          _detachPreview();
+                        },
+                        tooltip: 'Open preview in new window',
+                      ),
 
-                // Compile button
-                FilledButton.icon(
-                  onPressed: _isCompiling
-                      ? null
-                      : () => _compileForLanguage(_selectedLanguage),
-                  icon: _isCompiling
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.play_arrow, size: 18),
-                  label: Text(_isCompiling ? 'Compiling...' : 'Compile'),
-                ),
-              ],
+                    const SizedBox(width: 8),
+
+                    // Compile button: icon only when space is tight.
+                    if (compact)
+                      IconButton.filled(
+                        onPressed: _isCompiling
+                            ? null
+                            : () => _compileForLanguage(_selectedLanguage),
+                        icon: compileIcon,
+                        tooltip: _isCompiling ? 'Compiling…' : 'Compile',
+                      )
+                    else
+                      FilledButton.icon(
+                        onPressed: _isCompiling
+                            ? null
+                            : () => _compileForLanguage(_selectedLanguage),
+                        icon: compileIcon,
+                        label: Text(_isCompiling ? 'Compiling...' : 'Compile'),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
         // PDF viewer
@@ -462,7 +518,7 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
                     content: Text('Failed to load PDF'),
-                    backgroundColor: Colors.red,
+                    backgroundColor: AppTheme.errorContainer,
                   ),
                 );
               }
@@ -570,7 +626,7 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('No project loaded'),
-            backgroundColor: Colors.orange,
+            backgroundColor: AppTheme.warningContainer,
           ),
         );
       }
@@ -580,6 +636,8 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
     setState(() {
       _isCompiling = true;
     });
+    final compileStatus = ref.read(compileStatusProvider.notifier);
+    compileStatus.compiling(languageCode);
 
     try {
       final controller = ref.read(pdfPreviewControllerProvider(languageCode));
@@ -596,15 +654,8 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
 
           _lastNotifiedCompileError = null;
           if (languageCode != null) _refreshSyncAnchors(languageCode);
-
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Compiled successfully for $languageCode'),
-                backgroundColor: Colors.green,
-              ),
-            );
-          }
+          // Success is shown in the status bar; only failures interrupt.
+          compileStatus.succeeded(languageCode);
         },
         error: (message, languageCode, stderr, exitCode) {
           setState(() {
@@ -612,17 +663,23 @@ class _PreviewPanelState extends ConsumerState<PreviewPanel> {
           });
           final summary = _compileErrorSummary(stderr, message);
           _lastNotifiedCompileError = summary;
+          compileStatus.failed(languageCode, summary);
           _notifyCompileFailed(summary);
         },
       );
     } catch (e) {
+      compileStatus.failed(languageCode, '$e');
+      if (!mounted) return;
       setState(() {
         _isCompiling = false;
       });
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('Error: $e'),
+            backgroundColor: AppTheme.errorContainer,
+          ),
         );
       }
     }
